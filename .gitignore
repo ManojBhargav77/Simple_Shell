@@ -1,0 +1,7 @@
+# Visual Studio Code
+.vscode
+
+# Output
+*.out
+out.txt
+src/out.txt
