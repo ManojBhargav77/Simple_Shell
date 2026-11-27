@@ -1,13 +1,9 @@
-EXEC = \
-	simple-shell\
-
+EXEC = simple-shell
 LIBS = -lreadline
-
-SRC = \
-	simple-shell.c\
+SRC = simple-shell.c
 
 build:
-	gcc -g -Wall -Wpedantic $(LIBS) $(SRC) -o $(EXEC) && chmod +x $(EXEC)
+	gcc -g -Wall -Wpedantic $(SRC) -o $(EXEC) $(LIBS) && chmod +x $(EXEC)
 
 run: build
 	./$(EXEC)
@@ -15,3 +11,5 @@ run: build
 debug: build
 	gdb $(EXEC)
 
+clean:
+	rm -f $(EXEC) *.o

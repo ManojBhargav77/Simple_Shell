@@ -1,26 +1,27 @@
 // ############################## INCLUDE SECTION ######################################
 #include <stdio.h>  // printf(), fgets()
 #include <string.h> // strtok(), strcmp(), strdup()
-#include <stdlib.h> // free()
-#include <unistd.h> // fork()
+#include <stdlib.h> // free(), malloc()
+#include <unistd.h> // fork(), execvp(), chdir(), getcwd()
 #include <sys/types.h>
 #include <sys/wait.h> // waitpid()
 #include <sys/stat.h>
 #include <fcntl.h> // open(), creat(), close()
 #include <time.h>
 #include <errno.h>
+#include <signal.h>
 // ######################################################################################
 
 // ############################## DEFINE SECTION ########################################
 #define MAX_LINE_LENGTH 1024
 #define BUFFER_SIZE 64
 #define REDIR_SIZE 2
-#define PIPE_SIZE 3
+#define PIPE_SIZE BUFFER_SIZE
 #define MAX_HISTORY_SIZE 128
 #define MAX_COMMAND_NAME_LENGTH 128
 
 #define PROMPT_FORMAT "%F %T "
-#define PROMPT_MAX_LENGTH 30
+#define PROMPT_MAX_LENGTH 64
 
 #define TOFILE_DIRECT ">"
 #define APPEND_TOFILE_DIRECT ">>"
@@ -32,13 +33,16 @@
 // ############################## GLOBAL VARIABLES SECTION ##############################
 int running = 1;
 
+// Background process reaper
+void sigchld_handler(int sig) {
+    (void)sig;
+    while (waitpid(-1, NULL, WNOHANG) > 0);
+}
 // ######################################################################################
 
 
 /**
- * Hàm khởi tạo banner cho shell
- * @param None
- * @return None
+ * Initialize shell welcome banner
  */
 void init_shell() {
     printf("**********************************************************************\n");
@@ -51,20 +55,24 @@ void init_shell() {
     printf("  #####  # #    # #      ###### ######     #####  #    # ###### ###### ###### \n");
     printf("**********************************************************************\n");
     char *username = getenv("USER");
-    printf("\n\n\nCurrent user: @%s", username);
+    if (username == NULL) {
+        username = getenv("USERNAME");
+    }
+    if (username != NULL) {
+        printf("\nCurrent user: @%s\n", username);
+    }
     printf("\n");
 }
 
 char *get_current_dir() {
-    char cwd[FILENAME_MAX];
-    char*result = getcwd(cwd, sizeof(cwd));
-    return result;
+    static char cwd[FILENAME_MAX];
+    char *result = getcwd(cwd, sizeof(cwd));
+    return result ? result : "";
 }
 
 /**
- * Hàm khởi tạo Shell Prompt có dạng YYYY-MM-dd <space> hour:minute:second <space> default name of shell <space> >
- * @param None
- * @return a prompt string
+ * Construct shell prompt string: YYYY-MM-dd HH:MM:SS username
+ * @return prompt string
  */
 char *prompt() {
     static char *_prompt = NULL;
@@ -75,74 +83,71 @@ char *prompt() {
     if (_prompt == NULL) {
         _prompt = malloc(PROMPT_MAX_LENGTH * sizeof(char));
         if (_prompt == NULL) {
-            perror("Error: Unable to locate memory");
+            perror("Error: Unable to allocate memory");
             exit(EXIT_FAILURE);
         }
     }
 
-    // Lấy ngày tháng năm
     now = time(NULL);
     if (now == -1) {
-        fprintf(stderr, "Error: Cannot get current timestamp");
+        fprintf(stderr, "Error: Cannot get current timestamp\n");
         exit(EXIT_FAILURE);
     }
 
-    // Lấy giờ hệ thống
     tmp = localtime(&now);
     if (tmp == NULL) {
-        fprintf(stderr, "Error: Cannot identify timestamp");
+        fprintf(stderr, "Error: Cannot format timestamp\n");
         exit(EXIT_FAILURE);
     }
 
-    // Tạo chuỗi theo format YYYY-MM-dd <space> hour:minute:second <space>
     size = strftime(_prompt, PROMPT_MAX_LENGTH, PROMPT_FORMAT, tmp);
     if (size == 0) {
-        fprintf(stderr, "Error: Cannot convert time to string");
+        fprintf(stderr, "Error: Cannot convert time to string\n");
         exit(EXIT_FAILURE);
     }
-    // Thêm vào sau tên mặc định của shell
-    char* username = getenv("USER");
-    strncat(_prompt, username, strlen(username));
+
+    char *username = getenv("USER");
+    if (username == NULL) {
+        username = getenv("USERNAME");
+    }
+    if (username != NULL) {
+        strncat(_prompt, username, PROMPT_MAX_LENGTH - strlen(_prompt) - 1);
+    }
     return _prompt;
 }
 
 /**
- * Hàm báo lỗi
- * @param None
- * @return None
+ * Print error message with timestamp prompt
  */
 void error_alert(char *msg) {
     printf("%s %s\n", prompt(), msg);
 }
 
 /**
- * @description: Hàm xóa dấu xuống dòng của một chuỗi
- * @param: line là một chuỗi các ký tự
- * @return: trả về một chuỗi đã được xóa dấu xuống dòng '\n'
+ * Remove trailing newline character from string
  */
 void remove_end_of_line(char *line) {
     int i = 0;
-    while (line[i] != '\n') {
+    while (line[i] != '\0' && line[i] != '\n' && line[i] != '\r') {
         i++;
     }
-
     line[i] = '\0';
 }
 
-// Readline
 /**
- * @description: Hàm đọc chuỗi nhập từ bàn phím 
- * @param: line là một chuỗi các ký tự lưu chuỗi người dùng nhập vào
- * @return: none
+ * Read line from standard input
  */
 void read_line(char *line) {
     char *ret = fgets(line, MAX_LINE_LENGTH, stdin);
 
-    // Định dạng lại chuỗi: xóa ký tự xuống dòng và đánh dấu vị trí '\n' bằng '\0' - kết thúc chuỗi
+    if (ret == NULL) {
+        printf("\n");
+        exit(EXIT_SUCCESS);
+    }
+
     remove_end_of_line(line);
 
-    // Nếu so sánh thấy chuỗi đầu vào là "exit" hoặc "quit" hoặc là NULL thì kết thúc chương trình
-    if (strcmp(line, "exit") == 0 || ret == NULL || strcmp(line, "quit") == 0) {
+    if (strcmp(line, "exit") == 0 || strcmp(line, "quit") == 0) {
         exit(EXIT_SUCCESS);
     }
 }
@@ -150,118 +155,133 @@ void read_line(char *line) {
 // Parser
 
 /**
- * @description: Hàm parse chuỗi input từ người dùng ra những argument
- * @param : input_string là chuỗi người dùng nhập vào, argv mảng chuỗi chứa những chuỗi arg, is_background cho biết lệnh có chạy nền hay không?
- * @return: none
+ * Parse input string into argument tokens array
+ * Detects trailing '&' for background execution
  */
 void parse_command(char *input_string, char **argv, int *wait) {
     int i = 0;
-
-    while (i < BUFFER_SIZE) {
+    for (i = 0; i < BUFFER_SIZE; i++) {
         argv[i] = NULL;
-        i++;
     }
 
-    // If - else cho gọn tí
-    *wait = (input_string[strlen(input_string) - 1] == '&') ? 0 : 1; // Nếu có & thì wait = 0, ngược lại wait = 1
-    input_string[strlen(input_string) - 1] = (*wait == 0) ? input_string[strlen(input_string) - 1] = '\0' : input_string[strlen(input_string) - 1];
+    // Trim trailing whitespace
+    int len = strlen(input_string);
+    while (len > 0 && (input_string[len - 1] == ' ' || input_string[len - 1] == '\t')) {
+        input_string[--len] = '\0';
+    }
+
+    if (len == 0) {
+        *wait = 1;
+        argv[0] = NULL;
+        return;
+    }
+
+    // Check for trailing '&'
+    if (input_string[len - 1] == '&') {
+        *wait = 0;
+        input_string[len - 1] = '\0';
+        len = strlen(input_string);
+        while (len > 0 && (input_string[len - 1] == ' ' || input_string[len - 1] == '\t')) {
+            input_string[--len] = '\0';
+        }
+    } else {
+        *wait = 1;
+    }
+
     i = 0;
-    argv[i] = strtok(input_string, " ");
-
-    if (argv[i] == NULL) return;
-
-    while (argv[i] != NULL) {
-        i++;
-        argv[i] = strtok(NULL, " ");
+    char *token = strtok(input_string, " \t");
+    while (token != NULL && i < BUFFER_SIZE - 1) {
+        argv[i++] = token;
+        token = strtok(NULL, " \t");
     }
-
     argv[i] = NULL;
 }
 
 /**
- * @description: kiểm tra có xuất hiện arg chuyển hướng IO xuất hiện trong mảng chuỗi arg hay không
- * @param  argv mảng chuỗi chứa những chuỗi arg
- * @return vị trí của chuỗi chuyển hướng IO hoặc 0 nếu không có
+ * Check if redirection operator is present in argv
+ * @return index of redirection operator, or 0 if none
  */
 int is_redirect(char **argv) {
     int i = 0;
     while (argv[i] != NULL) {
         if (strcmp(argv[i], TOFILE_DIRECT) == 0 || strcmp(argv[i], APPEND_TOFILE_DIRECT) == 0 || strcmp(argv[i], FROMFILE) == 0) {
-            return i; // Có xuất hiện chuỗi chuyển hướng IO
+            return i;
         }
-        i = -~i; // Tăng i lên một đơn vị
+        i++;
     }
-    return 0; // Không có sự xuất hiện chuỗi chuyển hướng IO
+    return 0;
 }
 
 /**
- * @description: kiểm tra có xuất hiện arg chuỗi giao tiếp Pipe xuất hiện trong mảng chuỗi arg hay không
- * @param argv mảng chuỗi chứa những chuỗi arg
- * @return vị trí của chuỗi giao tiếp Pipe hoặc 0 nếu không có
+ * Check if pipe operator '|' is present in argv
+ * @return index of pipe operator, or 0 if none
  */
 int is_pipe(char **argv) {
     int i = 0;
     while (argv[i] != NULL) {
         if (strcmp(argv[i], PIPE_OPT) == 0) {
-            return i; // Có xuất hiện chuỗi giao tiếp Pipe
+            return i;
         }
-        i = -~i; // Tăng i lên một đơn vị
+        i++;
     }
-    return 0; // Không có sự xuất hiện chuỗi giao tiếp Pipe
+    return 0;
 }
 
 /**
- * @description: Hàm parse chuyển hướng IO từ mảng các chuỗi arg
- * @param: argv mảng chuỗi chứa những chuỗi arg, redirect_argv mảng chuỗi chứa những chuỗi để thực hiện lệnh chuyển hướng IO, redirect_index vị trí chuyển IO opt trong argv
- * @return none
+ * Parse redirection operator and target filename from argv
  */
 void parse_redirect(char **argv, char **redirect_argv, int redirect_index) {
     redirect_argv[0] = strdup(argv[redirect_index]);
-    redirect_argv[1] = strdup(argv[redirect_index + 1]);
+    if (argv[redirect_index + 1] != NULL) {
+        redirect_argv[1] = strdup(argv[redirect_index + 1]);
+    } else {
+        redirect_argv[1] = NULL;
+    }
     argv[redirect_index] = NULL;
-    argv[redirect_index + 1] = NULL;
+    if (argv[redirect_index + 1] != NULL) {
+        argv[redirect_index + 1] = NULL;
+    }
 }
 
 /**
- * @description:  Hàm parse giao tiếp Pipe từ mảng các chuỗi arg
- * @param argv mảng chuỗi chứa những chuỗi arg, child01_argv mảng chuỗi chứa những chuỗi arg child 01, child02_argv mảng chuỗi chứa những chuỗi arg child 02, pipe_index vị trí pipe opt trong ags
- * @return
+ * Parse pipe command into two separate argument lists
  */
 void parse_pipe(char **argv, char **child01_argv, char **child02_argv, int pipe_index) {
     int i = 0;
     for (i = 0; i < pipe_index; i++) {
         child01_argv[i] = strdup(argv[i]);
     }
-    child01_argv[i++] = NULL;
+    child01_argv[i] = NULL;
 
-    while (argv[i] != NULL) {
-        child02_argv[i - pipe_index - 1] = strdup(argv[i]);
+    i = pipe_index + 1;
+    int j = 0;
+    while (argv[i] != NULL && j < BUFFER_SIZE - 1) {
+        child02_argv[j++] = strdup(argv[i]);
         i++;
     }
-    child02_argv[i - pipe_index - 1] = NULL;
+    child02_argv[j] = NULL;
 }
 
 // Execution
 
 /**
- * @description: Hàm thực hiện lệnh child
- * @param argv mảng chuỗi chứa những chuỗi arg để truyền vào execvp (int execvp(const char *file, char *const argv[]);)
- * @return none
+ * Execute child process command using execvp
  */
 void exec_child(char **argv) {
     if (execvp(argv[0], argv) < 0) {
-        fprintf(stderr, "Error: Failed to execte command.\n");
-        exit(EXIT_FAILURE);
+        fprintf(stderr, "%s: command not found\n", argv[0]);
+        exit(127);
     }
 }
 
 /**
- * @description Hàm thực hiện chuyển hướng đầu vào <
- * @param argv mảng chuỗi chứa những chuỗi arg, dir mảng chuỗi chứa những chuỗi con chứa các args đã parse bằng parse_redirect
- * @return none
+ * Redirect stdin from file: cmd < file
  */
 void exec_child_overwrite_from_file(char **argv, char **dir) {
-    // osh>ls < out.txt
+    if (dir[1] == NULL) {
+        fprintf(stderr, "Error: Missing filename for input redirection\n");
+        exit(EXIT_FAILURE);
+    }
     int fd_in = open(dir[1], O_RDONLY);
     if (fd_in == -1) {
         perror("Error: Redirect input failed");
@@ -278,15 +298,14 @@ void exec_child_overwrite_from_file(char **argv, char **dir) {
 }
 
 /**
- * @description Hàm thực hiện chuyển hướng đầu ra >
- * @param argv mảng chuỗi chứa những chuỗi arg, dir mảng chuỗi chứa những chuỗi con chứa các args đã parse bằng parse_redirect
- * @return none
+ * Redirect stdout to file (overwrite): cmd > file
  */
 void exec_child_overwrite_to_file(char **argv, char **dir) {
-    // osh>ls > out.txt
-
-    int fd_out;
-    fd_out = creat(dir[1], S_IRWXU);
+    if (dir[1] == NULL) {
+        fprintf(stderr, "Error: Missing filename for output redirection\n");
+        exit(EXIT_FAILURE);
+    }
+    int fd_out = open(dir[1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd_out == -1) {
         perror("Error: Redirect output failed");
         exit(EXIT_FAILURE);
@@ -301,16 +320,14 @@ void exec_child_overwrite_to_file(char **argv, char **dir) {
 }
 
 /**
- * @description Hàm thực hiện chuyển hướng đầu ra >> (Append) nhưng mà đang lỗi, có lẽ tụi em sẽ update sau
- * @param argv mảng chuỗi chứa những chuỗi arg, dir mảng chuỗi chứa những chuỗi con chứa các args đã parse bằng parse_redirect
- * @return none
+ * Redirect stdout to file (append): cmd >> file
  */
 void exec_child_append_to_file(char **argv, char **dir) {
-    // osh>ls >> out.txt
-    int fd_out;
-    if (access(dir[0], F_OK) != -1) {
-        fd_out = open(dir[0], O_WRONLY | O_APPEND);
+    if (dir[1] == NULL) {
+        fprintf(stderr, "Error: Missing filename for append redirection\n");
+        exit(EXIT_FAILURE);
     }
+    int fd_out = open(dir[1], O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd_out == -1) {
         perror("Error: Redirect output failed");
         exit(EXIT_FAILURE);
@@ -324,21 +341,17 @@ void exec_child_append_to_file(char **argv, char **dir) {
 }
 
 /**
- * @description Hàm thực hiện giao tiếp hai lệnh thông qua Pipe
- * @param argv_in mảng các args của child 01, argv_out mảng các args của child 02
- * @return none
+ * Execute two commands connected via pipe: cmd1 | cmd2
  */
 void exec_child_pipe(char **argv_in, char **argv_out) {
     int fd[2];
-    // p[0]: read end
-    // p[1]: write end
+    // fd[0]: read end, fd[1]: write end
     if (pipe(fd) == -1) {
         perror("Error: Pipe failed");
         exit(EXIT_FAILURE);
     }
 
-    //child 1 exec input from main process
-    //write to child 2
+    // child 1: write output to pipe write end
     if (fork() == 0) {
         dup2(fd[1], STDOUT_FILENO);
         close(fd[0]);
@@ -347,8 +360,7 @@ void exec_child_pipe(char **argv_in, char **argv_out) {
         exit(EXIT_SUCCESS);
     }
 
-    //child 2 exec output from child 1
-    //read from child 1
+    // child 2: read input from pipe read end
     if (fork() == 0) {
         dup2(fd[0], STDIN_FILENO);
         close(fd[1]);
@@ -357,34 +369,18 @@ void exec_child_pipe(char **argv_in, char **argv_out) {
         exit(EXIT_SUCCESS);
     }
 
+    // Parent closes both ends and reaps both children
     close(fd[0]);
     close(fd[1]);
-    wait(0);
-    wait(0);    
+    wait(NULL);
+    wait(NULL);    
 }
 
-/**
- * @description 
- * @param 
- * @return
- */
-void exec_parent(pid_t child_pid, int *bg) {}
-
 // History
-/**
- * @description Hàm ghi lệnh trước đó
- * @param history chuỗi history, line chưa lệnh trước đó
- * @return none
- */
 void set_prev_command(char *history, char *line) {
     strcpy(history, line);
 }
 
-/**
- * @description Hàm lấy lệnh trước đó
- * @param history chuỗi history
- * @return none
- */
 char *get_prev_command(char *history) {
     if (history[0] == '\0') {
         fprintf(stderr, "No commands in history\n");
@@ -393,23 +389,18 @@ char *get_prev_command(char *history) {
     return history;
 }
 
-// Built-in: Implement builtin functions để thực hiện vài lệnh cơ bản như cd (change directory), demo custome help command
-/*
-  Function Declarations for builtin shell commands:
- */
+// Built-in commands
 int simple_shell_cd(char **args);
 int simple_shell_help(char **args);
 int simple_shell_exit(char **args);
 void exec_command(char **args, char **redir_argv, int wait, int res);
 
-// List of builtin commands
 char *builtin_str[] = {
     "cd",
     "help",
     "exit"
 };
 
-// Corresponding functions.
 int (*builtin_func[])(char **) = {
     &simple_shell_cd,
     &simple_shell_help,
@@ -420,46 +411,42 @@ int simple_shell_num_builtins() {
     return sizeof(builtin_str) / sizeof(char *);
 }
 
-// Implement - Cài đặt
-
-/**
- * @description Hàm cd (change directory) bằng cách gọi hàm chdir()
- * @param argv mảng chuỗi chứa những chuỗi arg để thực hiện lệnh
- * @return 0 nếu thất bại, 1 nếu thành công
- */
 int simple_shell_cd(char **argv) {
     if (argv[1] == NULL) {
-        fprintf(stderr, "Error: Expected argument to \"cd\"\n");
+        // Default to HOME directory if no argument provided
+        char *home = getenv("HOME");
+        if (home == NULL || chdir(home) != 0) {
+            fprintf(stderr, "Error: Expected argument to \"cd\"\n");
+        }
     } else {
-        // Change the process's working directory to PATH.
         if (chdir(argv[1]) != 0) {
-            perror("Error: Error when change the process's working directory to PATH.");
+            perror("Error");
         }
     }
     return 1;
 }
 
-/**
- * @description Hàm help in ra command những chuỗi hướng dẫn
- * @param argv mảng chuỗi chứa những chuỗi arg để thực hiện lệnh
- * @return
- */
 int simple_shell_help(char **argv) {
     static char help_team_information[] =
-        "OPERATING SYSTEMS PROJECT 01 - A SIMPLE SHELL\n"
-        "λ Team member λ\n"
-        "18120061 \t\tNhut-Nam Le\n"
-        "18120185 \t\tDang-Khoa Doan\n"
-        "λ Description λ\n"
-        "Khoa and Nam's Shell is a simple UNIX command interpreter that replicates functionalities of the simple shell (sh).\n"
-        "This program was written entirely in C as assignment for project 01 in Operating Systems Course CQ2018-21, host by lecturers Dung Tran Trung & lab teacher Le Giang Thanh."
-        "\n"
-        "\nUsage help command. Type help [command name] for help/ more information.\n"
-        "Options for [command name]:\n"
-        "cd <directory name>\t\t\tDescription: Change the current working directory.\n"
-        "exit              \t\t\tDescription: Exit Khoa & Nam'shell, buyback Linux Shell.\n";
-    static char help_cd_command[] = "HELP CD COMMAND\n";
-    static char help_exit_command[] = "HELP EXIT COMMAND\n";
+        "=====================================================\n"
+        "             A SIMPLE UNIX SHELL\n"
+        "Author: Naguru Sai Manoj Bhargav\n"
+        "GitHub: https://github.com/ManojBhargav77/Simple_Shell\n"
+        "=====================================================\n"
+        "A lightweight UNIX command interpreter replicating core functionalities\n"
+        "of a standard UNIX shell (sh).\n\n"
+        "Features:\n"
+        "  - Foreground & background execution with trailing '&'\n"
+        "  - I/O redirection: '>' (overwrite), '>>' (append), '<' (input)\n"
+        "  - Inter-process communication using single pipe '|'\n"
+        "  - Command history rerun using '!!'\n"
+        "  - Built-in commands: cd, help, exit\n\n"
+        "Built-in Commands:\n"
+        "  cd <path>     Change current working directory\n"
+        "  help          Display help and usage information\n"
+        "  exit          Exit the shell\n";
+    static char help_cd_command[] = "Usage: cd <directory>\nChange the current working directory to the specified path.\n";
+    static char help_exit_command[] = "Usage: exit\nTerminate the shell session.\n";
 
     if (strcmp(argv[0], "help") == 0 && argv[1] == NULL) {
         printf("%s", help_team_information);
@@ -471,54 +458,40 @@ int simple_shell_help(char **argv) {
     } else if (strcmp(argv[1], "exit") == 0) {
         printf("%s", help_exit_command);
     } else {
-        printf("%s", "Error: Too much arguments.");
+        printf("Error: Unknown command. Type 'help' for available options.\n");
         return 1;
     }
     return 0;
 }
 
-/**
- * @description Hàm thoát
- * @param args mảng chuỗi chứa những chuỗi arg để thực hiện lệnh
- * @return
- */
 int simple_shell_exit(char **args) {
+    (void)args;
     running = 0;
     return running;
 }
 
-/**
- * @description Hàm thoát
- * @param 
- * @return
- */
 int simple_shell_history(char *history, char **redir_args) {
     char *cur_args[BUFFER_SIZE];
     char cur_command[MAX_LINE_LENGTH];
     int t_wait;
 
-    if (history[0] == '\0') {
+    if (history[0] == '\0' || strcmp(history, "No commands in history") == 0) {
         fprintf(stderr, "No commands in history\n");
         return 1;
     }
     strcpy(cur_command, history);
     printf("%s\n", cur_command);
     parse_command(cur_command, cur_args, &t_wait);
+    if (cur_args[0] == NULL) {
+        return 0;
+    }
     int res = 0;
     exec_command(cur_args, redir_args, t_wait, res);
     return res;
 }
 
-
-/**
- * @description Hàm thực thi chuyển hướng IO
- * @param args mảng chuỗi chứa những chuỗi arg để thực hiện lệnh, redir_argv mảng chuỗi chứa những chuỗi arg để thực hiện lệnh chuyển hướng IO
- * @return 0 nếu không thực hiện chuyển tiếp IO, 1 nếu đã thực hiện chuyển tiếp IO
- */
 int simple_shell_redirect(char **args, char **redir_argv) {
-    // printf("%s", "Executing redirect\n");
     int redir_op_index = is_redirect(args);
-    // printf("%d", redir_op_index);
     if (redir_op_index != 0) {
         parse_redirect(args, redir_argv, redir_op_index);
         if (strcmp(redir_argv[0], ">") == 0) {
@@ -533,17 +506,11 @@ int simple_shell_redirect(char **args, char **redir_argv) {
     return 0;
 }
 
-/**
- * @description Hàm thực thi pipe
- * @param  args mảng chuỗi chứa những chuỗi arg để thực hiện lệnh
- * @return 0 nếu không thực hiện giao tiếp pipe, 1 nếu thực hiện giao tiếp pipe
- */
 int simple_shell_pipe(char **args) {
     int pipe_op_index = is_pipe(args);
     if (pipe_op_index != 0) {  
-        // printf("%s", "Exec Pipe");
-        char *child01_arg[PIPE_SIZE];
-        char *child02_arg[PIPE_SIZE];   
+        char *child01_arg[BUFFER_SIZE];
+        char *child02_arg[BUFFER_SIZE];   
         parse_pipe(args, child01_arg, child02_arg, pipe_op_index);
         exec_child_pipe(child01_arg, child02_arg);
         return 1;
@@ -551,89 +518,75 @@ int simple_shell_pipe(char **args) {
     return 0;
 }
 
-/**
- * @description Hàm thực thi lệnh
- * @param 
- * @return
- */
 void exec_command(char **args, char **redir_argv, int wait, int res) {
-    // Kiểm tra có trùng với lệnh nào trong mảng builtin command không, có thì thực thi, không thì xuống tiếp dưới
+    if (args[0] == NULL) {
+        return;
+    }
+
+    // Check built-in commands
     for (int i = 0; i < simple_shell_num_builtins(); i++) {
         if (strcmp(args[0], builtin_str[i]) == 0) {
             (*builtin_func[i])(args);
             res = 1;
+            return;
         }
     }
 
-    // Chưa thực thi builtin commands
     if (res == 0) {
         int status;
 
-        // Tạo tiến trình con
         pid_t pid = fork();
         if (pid == 0) {
-            // Child process
+            // Restore default SIGINT in child
+            signal(SIGINT, SIG_DFL);
+
             if (res == 0) res = simple_shell_redirect(args, redir_argv);
             if (res == 0) res = simple_shell_pipe(args);
-            if (res == 0) execvp(args[0], args);
+            if (res == 0) exec_child(args);
             exit(EXIT_SUCCESS);
 
-        } else if (pid < 0) { // Khi mà việc tạo tiến trình con bị lỗi
+        } else if (pid < 0) {
             perror("Error: Error forking");
             exit(EXIT_FAILURE);
-        } else { // Thực thi chạy nền
+        } else {
             // Parent process
-            // printf("[LOGGING] Parent pid = <%d> spawned a child pid = <%d>.\n", getpid(), pid);
             if (wait == 1) {
-                waitpid(pid, &status, WUNTRACED); // 
+                waitpid(pid, &status, WUNTRACED);
             }
         }
     }
 }
 
-/**
- * @description Hàm main :))
- * @param void không có gì
- * @return 0 nếu hết chương trình
- */
 int main(void) {
-    // Mảng chưa các agrs
     char *args[BUFFER_SIZE];
-
-    // Chuỗi line
     char line[MAX_LINE_LENGTH];
-
-    // Chuỗi sao chép từ line
     char t_line[MAX_LINE_LENGTH];
-
-    // Chuỗi lưu trữ lịch sử
     char history[MAX_LINE_LENGTH] = "No commands in history";
-
-    // Mảng chứa agrs để thực tthi chuyển hướng IO
     char *redir_argv[REDIR_SIZE];
-
-    // Check xem có chạy nền không
     int wait;
-
-    // Khởi tạo banner shell
-    init_shell();
     int res = 0;
 
-    // Khởi tạo một vòng lặp vô hạn
+    // Signal handlers: reap background processes and ignore SIGINT in parent shell
+    signal(SIGCHLD, sigchld_handler);
+    signal(SIGINT, SIG_IGN);
+
+    init_shell();
+
     while (running) {
         printf("%s:%s> ", prompt(), get_current_dir());
         fflush(stdout);
 
-        // Đọc chuuỗi nhận vào từ người dùng
         read_line(line);
 
-        // Sao chép chuỗi
+        // Keep copy for history
         strcpy(t_line, line);
 
-        // Parser chuỗi input
         parse_command(line, args, &wait);
 
-        // Thực thi lệnh
+        if (args[0] == NULL) {
+            continue;
+        }
+
         if (strcmp(args[0], "!!") == 0) {
             res = simple_shell_history(history, redir_argv);
         } else {
