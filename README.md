@@ -2,8 +2,23 @@
 
 A lightweight UNIX command-line interpreter (shell) written in C, providing process lifecycle management, foreground/background execution, file redirection, inter-process communication pipelines, command history, and built-in commands.
 
-**Author:** [Naguru Sai Manoj Bhargav](https://github.com/ManojBhargav77)  
+**Maintained & Extended by:** [Naguru Sai Manoj Bhargav](https://github.com/ManojBhargav77)  
 **Repository:** [github.com/ManojBhargav77/Simple_Shell](https://github.com/ManojBhargav77/Simple_Shell)
+
+---
+
+## 👥 Credits and My Changes
+
+This repository is an extension of the open-source UNIX shell implementation originally authored by **Le Nhut Nam** and **Dang-Khoa Doan**.
+
+### My Contributions & Bug Fixes (Naguru Sai Manoj Bhargav):
+1. **Fixed `>>` Append Redirection:** Corrected file descriptor handling from checking `access(dir[0])` (which checked the string `">>"` instead of the target file path) to properly opening with `open(dir[1], O_WRONLY | O_CREAT | O_APPEND, 0644)`.
+2. **Fixed Pipe Buffer Sizing:** Expanded `PIPE_SIZE` to match `BUFFER_SIZE` (64) to eliminate buffer overflow risks when piping commands with multiple arguments.
+3. **Asynchronous Zombie Process Reaping:** Implemented a non-blocking `SIGCHLD` handler with `waitpid(-1, NULL, WNOHANG)` to reap background processes (`&`) automatically and prevent zombie processes from lingering.
+4. **Signal Handling:** Configured `SIGINT` (Ctrl+C) to be ignored in the parent shell so background/foreground commands can be interrupted without killing the shell process itself.
+5. **Empty Line & EOF Stability:** Added robust bounds checking for empty strings and EOF inputs, preventing segmentation faults.
+6. **Exit Code Propagation:** Propagated failure exit code (`127`) and formatted error messages when `execvp` fails.
+7. **Cleaned Codebase Documentation:** Translated all comments to English and standardized formatting.
 
 ---
 
@@ -80,17 +95,7 @@ exit
 
 ---
 
-## 🏗️ Architecture & Implementation Details
-
-- **The REPL Loop:**
-  1. Displays prompt with timestamp and current working directory.
-  2. Reads input via `fgets()`.
-  3. Parses input into tokens and detects background execution (`&`).
-  4. Checks for built-ins (`cd`, `help`, `exit`) or history expansion (`!!`).
-  5. Forks a child process, sets up redirection/pipes using `dup2()`, and invokes `execvp()`.
-  6. The parent waits for completion unless background execution was specified.
-
----
-
 ## 📜 License
-This project is open-source and licensed under the [MIT License](LICENSE).
+This project is open-source under the [MIT License](LICENSE).  
+Copyright (c) 2020 Le Nhut Nam.  
+Modifications copyright (c) 2026 Naguru Sai Manoj Bhargav.

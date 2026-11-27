@@ -430,7 +430,8 @@ int simple_shell_help(char **argv) {
     static char help_team_information[] =
         "=====================================================\n"
         "             A SIMPLE UNIX SHELL\n"
-        "Author: Naguru Sai Manoj Bhargav\n"
+        "Maintained & Extended by: Naguru Sai Manoj Bhargav\n"
+        "Original Base: Le Nhut Nam & Dang-Khoa Doan (Operating Systems)\n"
         "GitHub: https://github.com/ManojBhargav77/Simple_Shell\n"
         "=====================================================\n"
         "A lightweight UNIX command interpreter replicating core functionalities\n"
